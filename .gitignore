@@ -1,0 +1,8 @@
+.venv/
+build/
+__pycache__/
+*.exe
+*.zip
+*.spec
+config.json
+controle_da_extracao/
