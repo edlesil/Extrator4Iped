@@ -4,6 +4,8 @@ Lê um caso processado pelo IPED/IPEDIAR e gera lotes `.txt` **numerados por ori
 (`CHATS_GRUPOS_WHATSAPP_001.txt`, `CHATS_INDIVIDUAIS_INSTAGRAM_001.txt`, `PDF_001.txt`, `IMAGENS_OCR_001.txt`, `LOCALIZACOES_001.txt`...) para carregar
 no Gemini Notebook (antigo NotebookLM). Interface no padrão visual do IPEDIAR: **ORIGEM → DESTINO → GERAR LOTES**.
 
+**Download:** baixe o `Extrator4Iped_v<versão>.zip` (Extrator4Iped.exe + LEIA-ME.txt) na [versão mais recente](https://github.com/edlesil/Extrator4Iped/releases/latest).
+
 ## Uso
 1. Execute `Extrator4Iped.exe`.
 2. **ORIGEM**: pasta do caso (a que contém o `IPED-SearchApp.exe`). Uma pasta com vários casos
