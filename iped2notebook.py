@@ -51,7 +51,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSAO = "1.1.5"
+VERSAO = "1.1.6"
 NOME_APP = "Extrator4Iped"
 # Limite do Gemini Notebook por fonte: 500.000 palavras ou 200 MB (out/2026).
 # Os lotes ficam abaixo disso, com margem (a contagem de palavras do Google pode diferir).
@@ -2291,7 +2291,7 @@ class Sessao:
     def exportar(self, destino, grupos_on, progresso=lambda *a: None, cancelado=lambda: False, retomar=None,
                  rotulo=None):
         """Gera os lotes. Com retomar=<pasta de uma extracao interrompida>, preserva as origens ja
-        concluidas e continua a partir da origem em que parou. rotulo: nome do caso na pasta
+        concluidas e continua a partir da origem em que parou. rotulo: caminho do caso na pasta
         GeminiNotebook_<rotulo>_<data> (MultiExtracao: distinto para cada origem)."""
         cfg = self.cfg
         cfg["max_palavras"] = min(int(cfg.get("max_palavras") or LOTE_MAX_PALAVRAS), LOTE_MAX_PALAVRAS)
@@ -2319,7 +2319,7 @@ class Sessao:
             grupos_on = estado["grupos"]
             estado.setdefault("retomadas", []).append(agora())
         else:
-            rotulo = rotulo or rotulo_extracao(self.origem, self.casos)
+            rotulo = rotulo or rotulo_extracao(self.origem, self.casos, destino)
             base = os.path.join(destino, f"GeminiNotebook_{rotulo}_{datetime.datetime.now():%Y%m%d_%H%M%S}")
             saida, n = base, 1
             while os.path.exists(saida):      # mesma pasta no mesmo segundo: nunca grava por cima
@@ -2647,24 +2647,41 @@ class Sessao:
 # MultiExtracao: varias origens (indexacoes) em sequencia, cada uma na sua pasta
 # ============================================================================
 
-def rotulo_extracao(origem, casos):
-    """Nome do caso usado na pasta GeminiNotebook_<rotulo>_<data>."""
-    rot = os.path.basename(casos[0]) if len(casos) == 1 else os.path.basename(os.path.abspath(origem))
-    return re.sub(r"[^\w.-]+", "_", rot)[:60]
+# Limite de caminho do Windows (MAX_PATH = 260, com o terminador). Dentro da pasta de saida, o caminho
+# mais longo e o de um lote ou de controle_da_extracao\PROGRESSO_EXTRACAO.json.tmp (< 60 caracteres);
+# "GeminiNotebook_" + "_AAAAMMDD_HHMMSS" + "_N" somam 34.
+_MAX_CAMINHO = 259
+_RESERVA_DENTRO = 60
+_FIXO_NOME = 34
 
 
-def rotulos_distintos(lista):
-    """lista: [(origem, casos)]. Rotulo de cada origem; quando dois coincidem (ex.: duas pastas
-    'IPED', em Celular1 e Celular2), acrescenta a pasta de cima (Celular1_IPED) e, se ainda
-    coincidirem, um numero."""
-    base = [rotulo_extracao(o, c) for o, c in lista]
-    out = []
-    for (o, c), r in zip(lista, base):
-        if base.count(r) > 1:
-            ref = c[0] if len(c) == 1 else o
-            pai = os.path.basename(os.path.dirname(os.path.abspath(ref)))
-            r = re.sub(r"[^\w.-]+", "_", f"{pai}_{r}")[:60]
-        out.append(r)
+def rotulo_extracao(origem, casos, destino=None):
+    """Parte <rotulo> da pasta GeminiNotebook_<rotulo>_<data>: o caminho completo do caso (ou da
+    origem, quando ela abre varios casos), com \\ e : trocados por _
+    (C:\\Casos\\Celular1\\IPED -> C_Casos_Celular1_IPED). Se a pasta de saida em <destino>
+    passaria do limite de caminho do Windows, fica so o final do caminho (as ultimas pastas)."""
+    ref = os.path.abspath(casos[0] if len(casos) == 1 else origem)
+    partes = [re.sub(r"[^\w.-]+", "_", p).strip("_") for p in re.split(r"[\\/]+", ref)]
+    partes = [p for p in partes if p] or ["caso"]
+    limite = 160
+    if destino:
+        limite = max(20, _MAX_CAMINHO - _RESERVA_DENTRO - _FIXO_NOME - len(os.path.abspath(destino)) - 1)
+    rot = "_".join(partes)
+    if len(rot) > limite:
+        fim = partes[-1][-limite:]
+        for p in reversed(partes[:-1]):
+            if len(p) + 1 + len(fim) > limite:
+                break
+            fim = f"{p}_{fim}"
+        rot = fim
+    return rot
+
+
+def rotulos_distintos(lista, destino=None):
+    """lista: [(origem, casos)]. Rotulo de cada origem (caminho completo, ver rotulo_extracao);
+    quando dois coincidem (mesma origem duas vezes, ou caminhos encurtados iguais), acrescenta
+    _1, _2."""
+    out = [rotulo_extracao(o, c, destino) for o, c in lista]
     repetidos, vistos = {r for r in out if out.count(r) > 1}, {}
     for i, r in enumerate(out):
         if r in repetidos:
@@ -2676,7 +2693,7 @@ def rotulos_distintos(lista):
 def multiextracao(origens, destino, grupos, cfg, log=print, status=lambda m: None,
                   progresso=lambda *a: None, cancelado=lambda: False, sessao=None, ao_abrir=None):
     """Gera os lotes de varias origens, uma apos a outra, todas no mesmo destino (cada uma na sua pasta
-    GeminiNotebook_<caso>_<data>). origens: [(nome exibido, pasta)]. Um caso aberto por vez: o motor do
+    GeminiNotebook_<caminho do caso>_<data>). origens: [(nome exibido, pasta)]. Um caso aberto por vez: o motor do
     IPED da origem anterior e encerrado antes de abrir a seguinte. Uma origem com erro nao interrompe
     as demais; CANCELAR interrompe a origem em andamento (fica retomavel) e as seguintes.
     sessao: sessao ja aberta, reaproveitada se for da mesma pasta. ao_abrir(i, sessao): chamado quando a
@@ -2688,7 +2705,7 @@ def multiextracao(origens, destino, grupos, cfg, log=print, status=lambda m: Non
         except Exception:
             casos = []
         lista.append((nome, os.path.abspath(pasta), casos or [pasta]))
-    rotulos = rotulos_distintos([(p, c) for _, p, c in lista])
+    rotulos = rotulos_distintos([(p, c) for _, p, c in lista], destino)
     resultados, total = [], len(lista)
     for i, ((nome, pasta, _), rot) in enumerate(zip(lista, rotulos)):
         res = {"nome": nome, "pasta": pasta, "saida": None, "lotes": 0, "situacao": ""}
@@ -3672,7 +3689,7 @@ def iniciar_gui():
                     f"Gerar os lotes de {len(origens)} origens, uma após a outra?\n\n" +
                     "\n".join(f"{o['nome']}: {o['pasta']}" for o in origens[:20]) +
                     ("\n..." if len(origens) > 20 else "") +
-                    f"\n\nDestino: {self.destino}\nCada origem gera a sua pasta GeminiNotebook_<caso>_<data>. "
+                    f"\n\nDestino: {self.destino}\nCada origem gera a sua pasta GeminiNotebook_<caminho do caso>_<data>. "
                     "As origens de lote marcadas no quadro valem para todas. Um caso é aberto por vez."):
                 return
             self.cfg["grupos"] = {g: v.get() for g, v in self.var_grupo.items()}
@@ -3739,7 +3756,7 @@ def iniciar_gui():
             estado = Sessao.ler_progresso(pasta)
             if not estado:
                 messagebox.showerror("Retomar", f"Esta pasta não é uma extração do {NOME_APP} que possa ser "
-                                     "retomada.\nSelecione a pasta GeminiNotebook_<caso>_<data>.")
+                                     "retomada.\nSelecione a pasta GeminiNotebook_<caminho do caso>_<data>.")
                 return
             if estado.get("situacao") == "concluida":
                 messagebox.showinfo("Retomar", "Esta extração já foi concluída.")
@@ -3845,10 +3862,12 @@ def iniciar_gui():
                 "1. ORIGEM: selecione a pasta do caso processado pelo IPED/IPEDIAR (a que contém o "
                 "IPED-SearchApp.exe). Uma pasta com vários casos abre todos juntos (multicasos).\n\n"
                 "2. Aguarde a contagem de itens por origem (chats, PDF, imagens com OCR...).\n\n"
-                "3. DESTINO: pasta onde será criada a subpasta GeminiNotebook_<caso>_<data>.\n\n"
+                "3. DESTINO: pasta onde será criada a subpasta GeminiNotebook_<caminho do caso>_<data>, "
+                "com o caminho completo da ORIGEM no nome (ex.: C:\\Casos\\Celular1\\IPED -> "
+                "GeminiNotebook_C_Casos_Celular1_IPED_<data>).\n\n"
                 "MultiExtração: o botão \"+ MultiExtração\" (abaixo de ORIGEM) acrescenta ORIGEM 2, "
                 "ORIGEM 3... para outras indexações; o ✕ no canto remove a origem. GERAR LOTES processa todas, "
-                "uma após a outra, no mesmo DESTINO: cada uma gera a sua pasta GeminiNotebook_<caso>_<data>. "
+                "uma após a outra, no mesmo DESTINO: cada uma gera a sua pasta GeminiNotebook_<caminho do caso>_<data>. "
                 "A contagem do quadro é a do caso aberto (indicado em \"itens\").\n\n"
                 "4. Marque as origens desejadas e clique em GERAR LOTES. A opção \"Descartar chats "
                 "vazios\" (marcada por padrão) deixa as conversas sem mensagens fora dos lotes, listadas "

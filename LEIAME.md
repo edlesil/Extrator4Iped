@@ -1,4 +1,4 @@
-# Extrator4Iped v1.1.5 — IPED ▸ Gemini Notebook
+# Extrator4Iped v1.1.6 — IPED ▸ Gemini Notebook
 
 Lê um caso processado pelo IPED/IPEDIAR e gera lotes `.txt` **numerados por origem**
 (`CHATS_GRUPOS_WHATSAPP_001.txt`, `CHATS_INDIVIDUAIS_INSTAGRAM_001.txt`, `PDF_001.txt`, `IMAGENS_OCR_001.txt`, `LOCALIZACOES_001.txt`...) para carregar
@@ -9,7 +9,7 @@ no Gemini Notebook (antigo NotebookLM). Interface no padrão visual do IPEDIAR: 
 2. **ORIGEM**: pasta do caso (a que contém o `IPED-SearchApp.exe`). Uma pasta com vários casos
    abre todos juntos (multicasos).
 3. Aguarde a contagem de itens por origem no painel à direita.
-4. **DESTINO**: pasta onde será criada a subpasta `GeminiNotebook_<caso>_<data_hora>`.
+4. **DESTINO**: pasta onde será criada a subpasta `GeminiNotebook_<caminho da origem>_<data_hora>`. Desde a v1.1.6 o nome leva o caminho completo do caso, com `\` e `:` trocados por `_` (ex.: `C:\Casos\Celular1\IPED` → `GeminiNotebook_C_Casos_Celular1_IPED_<data_hora>`). Se o caminho da pasta passaria do limite do Windows (260 caracteres), fica só o final do caminho (as últimas pastas).
 5. Marque as origens desejadas e clique em **GERAR LOTES**. O mesmo botão cancela a geração.
 6. **Interrupção:** se a geração parar (erro ou CANCELAR), as origens já concluídas ficam preservadas. O programa oferece retomar na hora; ou depois, abra o mesmo caso na ORIGEM e use **Iniciar → Retomar extração interrompida** apontando a pasta `GeminiNotebook_...`. A origem que estava em andamento é refeita e o resultado é idêntico ao de uma extração sem interrupção.
 
@@ -20,7 +20,7 @@ Extrai várias indexações do IPED de uma vez, no mesmo DESTINO.
 3. O **✕** no canto do botão retira aquela origem (as seguintes são renumeradas). Clicar no botão ORIGEM *n* troca a pasta.
 4. **DESTINO** e **GERAR LOTES** como sempre. As origens de lote marcadas no painel valem para todas as indexações.
 
-As indexações são processadas **uma após a outra** (um motor do IPED aberto por vez, para não somar a memória do Java). Cada uma gera a sua pasta `GeminiNotebook_<nome da indexação>_<data_hora>` no mesmo DESTINO; se duas indexações tiverem o mesmo nome, entra também o nome da pasta de cima (ex.: `...\Celular1\IPED` e `...\Celular2\IPED` geram `GeminiNotebook_Celular1_IPED_...` e `GeminiNotebook_Celular2_IPED_...`) e, se ainda repetir, `_1`, `_2`. As ORIGENS 2, 3... só são abertas na hora de GERAR LOTES; o painel mostra as contagens da indexação aberta no momento (o cabeçalho indica qual: "itens (ORIGEM 3)").
+As indexações são processadas **uma após a outra** (um motor do IPED aberto por vez, para não somar a memória do Java). Cada uma gera a sua pasta `GeminiNotebook_<caminho da indexação>_<data_hora>` no mesmo DESTINO (ex.: `C:\Casos\Celular1\IPED` e `C:\Casos\Celular2\IPED` geram `GeminiNotebook_C_Casos_Celular1_IPED_...` e `GeminiNotebook_C_Casos_Celular2_IPED_...`); se a mesma indexação for incluída duas vezes, `_1`, `_2`. As ORIGENS 2, 3... só são abertas na hora de GERAR LOTES; o painel mostra as contagens da indexação aberta no momento (o cabeçalho indica qual: "itens (ORIGEM 3)").
 
 Uma indexação com erro não interrompe as demais. Uma indexação sem itens nas origens de lote marcadas aparece no resumo como "sem itens" e não cria pasta. **CANCELAR** interrompe a indexação em andamento (fica retomável: selecione-a na ORIGEM e use Iniciar → Retomar extração interrompida) e as seguintes. Ao final, um resumo mostra a situação de cada uma e a pasta gerada.
 
