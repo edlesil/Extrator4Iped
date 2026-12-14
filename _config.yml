@@ -1,0 +1,23 @@
+# Site do projeto no GitHub Pages (https://edlesil.github.io/Extrator4Iped/).
+# A pagina inicial e o README.md; o sitemap.xml e o robots.txt sao gerados
+# automaticamente para os buscadores.
+title: Extrator4Iped
+description: >-
+  Extrator4Iped extrai o texto indexado pelo IPED / IPEDIAR (chats de WhatsApp,
+  Telegram e outros apps, e-mails, PDFs, OCR de imagens e transcrições de áudio)
+  em lotes .txt por origem, prontos para o Gemini Notebook (NotebookLM).
+  Execução 100% local, no Windows.
+lang: pt-BR
+url: https://edlesil.github.io
+baseurl: /Extrator4Iped
+theme: jekyll-theme-primer
+plugins:
+  - jekyll-sitemap
+  - jekyll-seo-tag
+exclude:
+  - LEIAME.md
+  - build_exe.bat
+  - gerar_fundo.py
+  - gerar_icone.py
+  - iped2notebook.py
+  - jars
