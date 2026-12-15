@@ -51,7 +51,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSAO = "1.1.6"
+VERSAO = "1.1.7"
 NOME_APP = "Extrator4Iped"
 # Limite do Gemini Notebook por fonte: 500.000 palavras ou 200 MB (out/2026).
 # Os lotes ficam abaixo disso, com margem (a contagem de palavras do Google pode diferir).
@@ -285,12 +285,16 @@ NOME_MOBILEMERGER = "location_data.js"
 CAT_GPS = "itens com gps"
 MARCA_GPS = "gps"
 CONSULTA_GPS = r"common\:geo\:locations:*"
+# conversas lidas da secao "Redes Sociais" de relatorios PDF (anexo de laudo) - chave virtual
+# (fonte, id do PDF, MARCA_PDF, n); o PDF continua no grupo PDF
+CAT_PDF_CHATS = "chats do relatorio pdf"
+MARCA_PDF = "pdf"
 
 MAPA_CATEGORIA = {
     "CHATS": ["chats", "whatsapp", "threema", "messenger", "skype", "telegram", "jabber",
               "facebook", "instagram", "signal", "snapchat", "tiktok", "viber", "discord",
               "others chats", "other chats", "zangi", "wickr", "line",
-              "sms messages", "mms messages", "sms", "mms"],
+              "sms messages", "mms messages", "sms", "mms", CAT_PDF_CHATS],
     "EMAILS": ["emails", "mailboxes", "email attachments", "appointments", "win10 mail info",
                "emails and mailboxes"],
     "PDF": ["pdf documents", "pdf bills of exchange"],
@@ -1233,6 +1237,221 @@ def skype_conversas(dados):
 
 
 # ============================================================================
+# Relatorio de extracao em PDF (laudo/anexo com sumario): conversas da secao "Redes Sociais"
+# ============================================================================
+# Anexos de laudo gerados a partir do UFED (ex.: Policia Cientifica do Parana, lidos no FERA) trazem,
+# em "N.M Redes Sociais", uma subsecao por aplicativo e conta ("1.9.4 Threema (ABCD1234)") com as
+# conversas em tabela: "1." Identificador, Primeiro/Ultimo registro, Participantes ("id = nome
+# (este aparelho)") e Mensagens ("[dd/mm/aaaa hh:mm:ss] <Nome>: texto", "Anexo: arquivo"). Quando o
+# IPED processa a pasta do anexo, ele so decodifica os bancos que conhece (WhatsApp...); conversas de
+# Snapchat, Threema, TikTok etc. existem apenas no PDF - e o PDF inteiro e grande demais para o texto
+# do IPED. Aqui as subsecoes sao localizadas pelo sumario (marcadores) e cada conversa vira um item.
+
+_RE_SECAO_REDES = re.compile(r"(?i)^(\d+(?:\.\d+)*)\s+redes\s+sociais\s*$")
+_RE_NUM_TITULO = re.compile(r"^(\d+(?:\.\d+)*)\s+(.+?)\s*$")
+_RE_ITEM_PDF = re.compile(r"^(\d+)\.$")
+_RE_MSG_PDF = re.compile(r"^\[([^\]]*)\]\s*<([^>]*)>:?\s?(.*)$")
+_RE_DATA_HORA = re.compile(r"^(\d{2}/\d{2}/\d{4})\s+(\d{2}:\d{2}(?::\d{2})?)")
+_RE_CAMPO_PDF = re.compile(r"^([A-Za-zÀ-ÿ][\wÀ-ÿ ]{1,40}):\s*(.*)$")
+_RE_TABELA_PDF = re.compile(r"^Tabela \d+: ")
+_RE_LEGENDA_PDF = re.compile(r"(?i)^\(#[^)]*\)\s+indica\b")
+_CAB_TABELA_PDF = ("Item", "Detalhes da Conversação", "Detalhes da Conversacao")
+_RE_APP_CONTA = re.compile(r"^(.*?)\s*(?:\(([^()]*)\))?\s*$")
+
+
+def _paginas_sumario(doc, arquivo):
+    """[(nivel, titulo, pagina 0-based ou None)]; None = a entrada aponta para outro volume."""
+    proprio = os.path.basename(arquivo).casefold()
+    out = []
+    for nivel, titulo, pg, dest in doc.get_toc(simple=False):
+        p = pg - 1 if isinstance(pg, int) and pg > 0 else None
+        if p is None and isinstance(dest, dict):
+            alvo = dest.get("file") or ""
+            arq, _, frag = alvo.partition("#")
+            nome = frag.split("nameddest=", 1)[1] if "nameddest=" in frag else dest.get("nameddest")
+            if nome and (not arq or os.path.basename(arq).casefold() == proprio):
+                try:
+                    r = doc.resolve_link("#nameddest=" + nome)
+                    if r and r[0] is not None:
+                        p = r[0] if isinstance(r[0], int) else r[0][1]
+                except Exception:
+                    p = None
+        out.append((nivel, (titulo or "").strip(), p if isinstance(p, int) and p >= 0 else None))
+    return out
+
+
+def _repetidas_pdf(doc, amostra=40):
+    """Cabecalho e rodape do laudo: linhas (numeros normalizados) do topo/base de muitas paginas."""
+    n = doc.page_count
+    if n < 3:
+        return set()
+    idx = sorted({int(i * (n - 1) / (amostra - 1)) for i in range(amostra)}) if n > amostra else range(n)
+    cont = {}
+    for i in idx:
+        ls = [l.strip() for l in doc[i].get_text().splitlines() if l.strip()]
+        for l in set(ls[:6] + ls[-3:]):
+            k = re.sub(r"\d+", "9", l)
+            cont[k] = cont.get(k, 0) + 1
+    return {k for k, v in cont.items() if v >= max(2, len(idx) * 0.5)}
+
+
+def _linhas_secao(doc, ini, fim, repetidas):
+    """[(linha, pagina 1-based)] sem cabecalho/rodape do laudo e sem o cabecalho repetido da tabela."""
+    linhas = []
+    for i in range(ini, min(fim, doc.page_count - 1) + 1):
+        ls = [_RE_ESPACOS_ESPECIAIS.sub(" ", _RE_INVISIVEIS.sub("", l.replace("\x00", ""))).rstrip()
+              for l in doc[i].get_text().splitlines()]
+        j = 0
+        while j < len(ls):
+            l = ls[j].strip()
+            if not l or re.sub(r"\d+", "9", l) in repetidas or _RE_LEGENDA_PDF.match(l):
+                j += 1
+                continue
+            if _RE_TABELA_PDF.match(l):    # cabecalho da tabela, repetido em cada pagina
+                j += 1
+                while j < len(ls) and ls[j].strip() in _CAB_TABELA_PDF:
+                    j += 1
+                continue
+            linhas.append((l, i + 1))
+            j += 1
+    return linhas
+
+
+def _recortar(linhas, numero, titulo, prox):
+    """Do titulo da subsecao ("1.9.4" + "Threema (...):") ate o titulo da proxima."""
+    def eh_titulo(i, num, tit):
+        if linhas[i][0] != num:
+            return False
+        seg = linhas[i + 1][0] if i + 1 < len(linhas) else ""
+        return seg.split(" ", 1)[0].rstrip(":").casefold() == tit.split(" ", 1)[0].rstrip(":").casefold()
+    a = next((i for i in range(len(linhas)) if eh_titulo(i, numero, titulo)), 0)
+    b = len(linhas)
+    if prox:
+        b = next((i for i in range(a + 1, len(linhas)) if eh_titulo(i, *prox)), len(linhas))
+    return linhas[a:b]
+
+
+def _conversas_secao(linhas):
+    """Conversas ("1." ... "Mensagens:") de uma subsecao."""
+    convs, atual, modo = [], None, None
+    for i, (l, pag) in enumerate(linhas):
+        if _RE_ITEM_PDF.match(l) and i + 1 < len(linhas) and _RE_CAMPO_PDF.match(linhas[i + 1][0]):
+            atual = {"item": int(l[:-1]), "campos": {}, "participantes": [], "msgs": [], "pag_ini": pag, "pag_fim": pag}
+            convs.append(atual)
+            modo = "campos"
+            continue
+        if atual is None:
+            continue
+        atual["pag_fim"] = pag
+        if modo in ("campos", "part") and l == "Participantes:":
+            modo = "part"
+            continue
+        if modo in ("campos", "part") and (l == "Mensagens:" or l.startswith("Mensagens: ")):
+            if l[10:].strip():                 # "Mensagens: (#N/D)": conversa sem mensagens
+                atual["campos"]["Mensagens"] = l[10:].strip()
+            modo = "msgs"
+            continue
+        if modo == "campos":
+            m = _RE_CAMPO_PDF.match(l)
+            if m and m.group(1).strip() == "Participantes":     # "Participantes: id = nome" na mesma linha
+                atual["participantes"].append(m.group(2).strip())
+                modo = "part"
+            elif m:
+                atual["campos"][m.group(1).strip()] = m.group(2).strip()
+            continue
+        if modo == "part":
+            if " = " in l or not atual["participantes"]:
+                atual["participantes"].append(l)
+            else:                              # nome quebrado em duas linhas
+                atual["participantes"][-1] += " " + l
+            continue
+        m = _RE_MSG_PDF.match(l)
+        if m:
+            atual["msgs"].append([m.group(1).strip(), m.group(2).strip(), m.group(3).strip(), []])
+        elif atual["msgs"]:
+            if l.startswith("Anexo:"):
+                atual["msgs"][-1][3].append(l[6:].strip())
+            else:
+                atual["msgs"][-1][2] = (atual["msgs"][-1][2] + " " + l).strip()
+    return convs
+
+
+def _participante(p):
+    """'id = nome (este aparelho)' -> (rotulo, eh_este_aparelho)."""
+    ident, sep, nome = p.partition(" = ")
+    if not sep:
+        ident, nome = "", p
+    este = "(este aparelho)" in nome
+    nome = nome.replace("(este aparelho)", "").strip()
+    ident = ident.strip()
+    rot = f"{nome} ({ident})" if nome and ident and nome != ident else (nome or ident)
+    return rot + (" [este aparelho]" if este else ""), este
+
+
+def texto_conversa_pdf(cv):
+    """(tipo, nome da conversa, participantes, texto) no mesmo formato dos chats do IPED."""
+    part = [_participante(p) for p in cv["participantes"]]
+    outros = [r for r, este in part if not este]
+    tipo = "CHATS_GRUPOS" if len(part) > 2 else "CHATS_INDIVIDUAIS"
+    nome = (outros[0] if len(outros) == 1 else
+            ", ".join(outros[:4]) + (f" e mais {len(outros) - 4}" if len(outros) > 4 else "")) or \
+        cv["campos"].get("Identificador", "") or f"conversa {cv['item']}"
+    linhas, dia = [], None
+    for dh, quem, txt, anexos in cv["msgs"]:
+        m = _RE_DATA_HORA.match(dh)
+        data, hora = (m.group(1), m.group(2)) if m else ("", dh)
+        if data != dia:
+            linhas.append(f"\n=== {data or 'sem data'} ===")
+            dia = data
+        linhas.append(f"[{hora}] {quem or '?'}: {txt}".rstrip())
+        linhas.extend(f"    <ANEXO: {a}>" for a in anexos)
+    return tipo, nome, [r for r, _ in part], "\n".join(linhas).strip()
+
+
+def conversas_relatorio_pdf(arquivo, ignorar=lambda app: False):
+    """Le as subsecoes de "Redes Sociais" de um relatorio PDF. ignorar(app) -> True pula a subsecao
+    (aplicativo cujas conversas o IPED ja decodificou). Retorna [(app, conta, titulo, conversa)];
+    a conversa traz "pag_ini"/"pag_fim" (1-based) para localizar no PDF."""
+    import pymupdf
+    doc = pymupdf.open(arquivo)
+    try:
+        toc = _paginas_sumario(doc, arquivo)
+        alvos = []
+        for i, (nivel, tit, pg) in enumerate(toc):
+            if not _RE_SECAO_REDES.match(tit):
+                continue
+            for j in range(i + 1, len(toc)):
+                n2, t2, p2 = toc[j]
+                if n2 <= nivel:
+                    break
+                if n2 != nivel + 1 or p2 is None:
+                    continue
+                prox = next((toc[k] for k in range(j + 1, len(toc)) if toc[k][0] <= n2), None)
+                alvos.append((t2, p2, prox))
+        if not alvos:
+            return []
+        repetidas = _repetidas_pdf(doc)
+        out = []
+        for tit, ini, prox in alvos:
+            m = _RE_NUM_TITULO.match(tit)
+            numero, resto = (m.group(1), m.group(2)) if m else ("", tit)
+            ma = _RE_APP_CONTA.match(resto)
+            app = re.sub(r"\s+\d+$", "", ma.group(1)).strip() or resto
+            conta = (ma.group(2) or "").strip()
+            if ignorar(app):
+                continue
+            fim = prox[2] if prox and prox[2] is not None else doc.page_count - 1
+            mp = _RE_NUM_TITULO.match(prox[1]) if prox else None
+            linhas = _recortar(_linhas_secao(doc, ini, fim, repetidas), numero, resto,
+                               (mp.group(1), mp.group(2)) if mp else None)
+            for cv in _conversas_secao(linhas):
+                out.append((app, conta, tit, cv))
+        return out
+    finally:
+        doc.close()
+
+
+# ============================================================================
 # Montagem do texto de um item
 # ============================================================================
 
@@ -1895,6 +2114,9 @@ class Sessao:
         self.chat_obs = {}         # chave de chat que nao entra no lote -> motivo
         self.skype_conv = {}       # chave virtual (fonte, id do banco, n) -> conversa lida do banco
         self.skype_de_banco = {}   # chave do banco Skype -> [chaves virtuais]
+        self.pdf_conv = {}         # chave virtual (fonte, id do PDF, MARCA_PDF, n) -> conversa do relatorio PDF
+        self.pdf_resumo = []       # (caso, arquivo, {app: conversas}, apps ignorados) para o relatorio
+        self._raiz_ds = {}         # (fonte, dataSourcePath) -> pasta da evidencia no disco ("" = nao achada)
         self.chat_partes = {}      # chave principal -> [demais itens da mesma conversa]
         self.chat_fora = []        # (chave, categoria, origem, nome, caminho, motivo): vazias e partes unidas
         self.vazias_info = []      # conversas vazias: (chave, categoria, origem, nome, caminho, item com as mensagens)
@@ -1951,6 +2173,7 @@ class Sessao:
         except Exception as e:
             self.log(f"  [aviso] busca de itens com GPS: {e}")
         self._classificar_chats()
+        self._chats_relatorio_pdf()
         try:
             self.com_ocr = set(self.cli.buscar("ocrCharCount:[1 TO *]"))
         except Exception as e:
@@ -2085,6 +2308,121 @@ class Sessao:
                  f" | vazias (sem mensagens): {len(vazias)} | itens unidos a outra parte da conversa: {n_unidas}"
                  + (f" | Skype lido do banco: {n_skype}" if n_skype else ""))
         self.aplicar_vazias()
+
+    def _arquivo_local(self, src, props):
+        """Caminho no disco de um item de evidencia processada como pasta. O caso guarda a pasta da
+        evidencia (dataSourcePath, as vezes relativa) e o caminho do item dentro dela (idInDataSource);
+        se o caso ou a evidencia foram movidos, procura a mesma subpasta perto do caso e da ORIGEM.
+        O tamanho do arquivo tem de ser o do item."""
+        ds, rel, tam = prop(props, "dataSourcePath"), prop(props, "idInDataSource"), prop(props, "size")
+        if not ds or not rel:
+            return None
+
+        def confere(raiz):
+            p = os.path.join(raiz, *[c for c in re.split(r"[\\/]+", rel) if c])
+            try:
+                return p if os.path.isfile(p) and (not tam or str(os.path.getsize(p)) == tam) else None
+            except OSError:
+                return None
+        chave = (src, ds)
+        if chave in self._raiz_ds:
+            return confere(self._raiz_ds[chave]) if self._raiz_ds[chave] else None
+        caso = self.motor.fontes.get(src, "") if self.motor else ""
+        comps = [c for c in re.split(r"[\\/]+", ds) if c not in ("", ".", "..")]
+        cands = [ds] if os.path.isabs(ds) else []
+        cands += [os.path.normpath(os.path.join(b, ds)) for b in (caso, os.path.join(caso, "iped")) if caso]
+        bases = []
+        for b in (caso, self.origem):
+            for _ in range(3):                 # a pasta, a mae e a avo
+                if b and b not in bases:
+                    bases.append(b)
+                b = os.path.dirname(b)
+        for b in list(bases):                  # e as subpastas imediatas de cada uma
+            try:
+                bases += [e.path for e in os.scandir(b) if e.is_dir() and e.path not in bases]
+            except OSError:
+                pass
+        for i in range(len(comps)):            # do caminho inteiro ate so a ultima pasta
+            cands += [os.path.join(b, *comps[i:]) for b in bases]
+        for raiz in cands:
+            if os.path.isdir(raiz) and confere(raiz):
+                self._raiz_ds[chave] = raiz
+                return confere(raiz)
+        self._raiz_ds[chave] = ""
+        return None
+
+    def _chats_relatorio_pdf(self):
+        """Relatorios PDF (anexo de laudo) com a secao "Redes Sociais": cada conversa de aplicativo
+        que o IPED nao decodificou (Snapchat, Threema, TikTok, Facebook...) vira um item de chat.
+        Aplicativos que o IPED ja decodificou (ex.: WhatsApp) nao sao lidos do PDF, para nao repetir."""
+        pdfs = [k for c, ks in self.cat_chaves.items() if grupo_de(c) == "PDF" for k in ks]
+        if not pdfs:
+            return
+        try:
+            import pymupdf
+            pymupdf.TOOLS.mupdf_display_errors(False)
+        except Exception as e:
+            self.log(f"  [aviso] leitura de relatorios PDF indisponivel: {e}")
+            return
+
+        def familia(app):
+            s = subgrupo_chat("X", app)[2:]
+            return "WHATSAPP" if s.startswith("WHATSAPP") else s
+        do_iped = {familia(app) for _, app, _ in self.chat_info.values()}
+        self.status(f"Procurando relatorios em PDF com conversas de redes sociais ({len(pdfs)} PDFs)...")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            lidos = list(pool.map(lambda k: (k, self.cli.propriedades(k)), pdfs))
+        novos, n_vazias, fora_do_disco = [], 0, []
+        for k, props in lidos:
+            arq = self._arquivo_local(k[0], props)
+            if not arq:
+                if int(prop(props, "size") or 0) >= 10 * 1024 * 1024:
+                    fora_do_disco.append(prop(props, "name"))
+                continue
+            ignorados = set()
+
+            def ignorar(app):
+                if familia(app) in do_iped:
+                    ignorados.add(app)
+                    return True
+                return False
+            try:
+                convs = conversas_relatorio_pdf(arq, ignorar)
+            except Exception as e:
+                self.log(f"  [aviso] relatorio PDF {prop(props, 'name')}: {e}")
+                continue
+            if not convs and not ignorados:
+                continue
+            por_app = {}
+            # propriedades do PDF guardadas uma vez: as de um relatorio grande sao enormes (achados de regex)
+            mini = {c: props[c] for c in ("name", "path", "hash", "md5", "category", "created", "modified", "size")
+                    if c in props}
+            mini["category"] = "Conversas do relatorio PDF (Redes Sociais)"
+            for n, (app, conta, titulo, cv) in enumerate(convs, 1):
+                vk = (k[0], k[1], MARCA_PDF, n)
+                tipo, nome, part, corpo = texto_conversa_pdf(cv)
+                self.pdf_conv[vk] = {"app": app, "conta": conta, "titulo": titulo, "arquivo": prop(props, "name"),
+                                     "cv": cv, "nome": nome, "participantes": part, "corpo": corpo, "props": mini}
+                self.chat_info[vk] = (tipo, app, nome)
+                self.cat_de[vk] = CAT_PDF_CHATS
+                novos.append(vk)
+                por_app[app] = por_app.get(app, 0) + 1
+                if not cv["msgs"]:
+                    n_vazias += 1
+                    self.vazias_info.append((vk, CAT_PDF_CHATS, tipo, nome, prop(props, "path"), None))
+            self.pdf_resumo.append((self.nome_caso[k[0]], prop(props, "name"), por_app, sorted(ignorados)))
+            self.log(f"Relatorio PDF {prop(props, 'name')} (ID IPED {k[1]}): {len(convs)} conversas da secao "
+                     f"Redes Sociais" + (" - " + ", ".join(f"{a} {q}" for a, q in por_app.items()) if por_app else "")
+                     + (f" | ja decodificados pelo IPED (nao repetidos): {', '.join(sorted(ignorados))}"
+                        if ignorados else ""))
+        if fora_do_disco:
+            self.log(f"  [aviso] {len(fora_do_disco)} PDF(s) grande(s) nao localizado(s) no disco (relatorio com "
+                     f"conversas nao verificado): {', '.join(fora_do_disco[:5])}"
+                     + (" ..." if len(fora_do_disco) > 5 else ""))
+        if novos:
+            self.cat_chaves[CAT_PDF_CHATS] = novos
+            if n_vazias:
+                self.aplicar_vazias()
 
     def aplicar_vazias(self, so_se_mudou=False):
         """Opcao "Descartar chats vazios" (cfg['descartar_chats_vazios']). Ligada: as conversas vazias
@@ -2471,7 +2809,7 @@ class Sessao:
 
         def trabalhar(item):
             chave, cat = item
-            props = self.cli.propriedades(chave)
+            props = self.pdf_conv[chave]["props"] if chave in self.pdf_conv else self.cli.propriedades(chave)
             if prop(props, "isDir").lower() == "true":
                 return chave, cat, props, "", "", "pasta"
             if chave in self.chat_obs:
@@ -2483,6 +2821,21 @@ class Sessao:
                     cab.append("Participantes: " + "; ".join(cv["participantes"]))
                 cab.append(f"Mensagens: {cv['n_msg']} | Horarios em UTC | Lido diretamente do banco do Skype")
                 return chave, cat, props, "\n".join(cab) + "\n\n" + cv["texto"], "skype (banco)", ""
+            pc = self.pdf_conv.get(chave)
+            if pc:
+                c_ = pc["cv"]
+                cab = [cabecalho_conversa(pc["nome"], base_atual, pc["app"], len(pc["participantes"]))]
+                if pc["participantes"]:
+                    cab.append("Participantes: " + "; ".join(pc["participantes"]))
+                cab.append(f"Mensagens: {len(c_['msgs'])} | Lido do relatorio PDF {pc['arquivo']}, secao "
+                           f"{pc['titulo']}, item {c_['item']}, pagina(s) {c_['pag_ini']}"
+                           + (f"-{c_['pag_fim']}" if c_["pag_fim"] != c_["pag_ini"] else ""))
+                campos = " | ".join(f"{a}: {b}" for a, b in c_["campos"].items() if b)
+                if campos:
+                    cab.append(campos)
+                texto = "\n".join(cab) + ("\n\n" + pc["corpo"] if pc["corpo"] else
+                                          "\n\n(conversa sem mensagens no relatorio)")
+                return chave, cat, props, texto, "relatorio PDF (redes sociais)", ""
             if chave in self.chat_vazias:    # opcao "Descartar chats vazios" desligada
                 part = props.get("Communication:Participants") or []
                 part = [part] if isinstance(part, str) else [str(p) for p in part]
@@ -2549,7 +2902,11 @@ class Sessao:
                             meta = {"caso": self.nome_caso[chave[0]], "id": chave[1],
                                     "categoria": prop(props, "category") or cat,
                                     "nome": (f"Skype - {self.skype_conv[chave]['nome']} ({prop(props, 'name')})"
-                                             if chave in self.skype_conv else prop(props, "name")),
+                                             if chave in self.skype_conv else
+                                             f"{self.pdf_conv[chave]['app']} - {self.pdf_conv[chave]['nome']} "
+                                             f"(relatorio {prop(props, 'name')}, p. "
+                                             f"{self.pdf_conv[chave]['cv']['pag_ini']})"
+                                             if chave in self.pdf_conv else prop(props, "name")),
                                     "caminho": prop(props, "path"),
                                     "criado": prop(props, "created"),
                                     "modificado": prop(props, "modified"),
@@ -2613,6 +2970,10 @@ class Sessao:
                 "incluidos nos lotes, so com cabecalho e participantes"
                 + (f" ({n_partes_vazias} parte(s) vazia(s) de conversa com mensagens em outro item: "
                    "ITENS_DESCARTADOS.csv)" if n_partes_vazias else "")))
+            for caso_, arq_, por_app_, ign_ in self.pdf_resumo:
+                rel.append(f"Relatorio PDF {arq_} (caso {caso_}), secao Redes Sociais: "
+                           + (", ".join(f"{a} {q} conversa(s)" for a, q in por_app_.items()) or "nenhuma conversa nova")
+                           + (f" | nao lidos do PDF (ja decodificados pelo IPED): {', '.join(ign_)}" if ign_ else ""))
         rel += [f"Max. palavras/lote: {cfg['max_palavras']} (limite do Gemini Notebook: {LIMITE_PALAVRAS_GEMINI} ou 200 MB) | Min. caracteres/item: {cfg['min_caracteres']}"
                 f" | Min. caracteres OCR: {cfg.get('min_ocr', 10)} (ou com telefone/CPF/CNPJ/placa/R$/e-mail/PIX)"
                 f" | Deduplicacao por conteudo: {'SIM' if cfg['deduplicar'] else 'NAO'}"
