@@ -4,6 +4,8 @@ Lê um caso processado pelo IPED/IPEDIAR e gera lotes `.txt` **numerados por ori
 (`CHATS_GRUPOS_WHATSAPP_001.txt`, `CHATS_INDIVIDUAIS_INSTAGRAM_001.txt`, `PDF_001.txt`, `IMAGENS_OCR_001.txt`, `LOCALIZACOES_001.txt`...) para carregar
 no Gemini Notebook (antigo NotebookLM). Interface no padrão visual do IPEDIAR: **ORIGEM → DESTINO → GERAR LOTES**.
 
+**Sem o IPED?** Para ler direto os PDFs do laudo e dos anexos de extração de celular (os que o FERA abre), use o [Extrator4Laudo](https://github.com/edlesil/Extrator4Laudo) ([site](https://edlesil.github.io/Extrator4Laudo/)), com a mesma interface.
+
 ## Uso
 1. Execute `Extrator4Iped.exe`.
 2. **ORIGEM**: pasta do caso (a que contém o `IPED-SearchApp.exe`). Uma pasta com vários casos

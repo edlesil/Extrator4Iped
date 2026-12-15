@@ -6,6 +6,8 @@ no Gemini Notebook (antigo NotebookLM). Interface no padrão visual do IPEDIAR: 
 
 **Download:** baixe o `Extrator4Iped_v<versão>.zip` (Extrator4Iped.exe + LEIA-ME.txt) na [versão mais recente](https://github.com/edlesil/Extrator4Iped/releases/latest).
 
+**Sem o IPED?** Para ler direto os PDFs do laudo e dos anexos de extração de celular (os que o FERA abre), use o [Extrator4Laudo](https://github.com/edlesil/Extrator4Laudo) ([site](https://edlesil.github.io/Extrator4Laudo/)), com a mesma interface.
+
 ## Uso
 1. Execute `Extrator4Iped.exe`.
 2. **ORIGEM**: pasta do caso (a que contém o `IPED-SearchApp.exe`). Uma pasta com vários casos
