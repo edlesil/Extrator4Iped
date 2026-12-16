@@ -1,4 +1,4 @@
-# Extrator4Iped v1.1.7 — IPED ▸ Gemini Notebook
+# Extrator4Iped v1.2 — IPED ▸ Gemini Notebook
 
 Lê um caso processado pelo IPED/IPEDIAR e gera lotes `.txt` **numerados por origem**
 (`CHATS_GRUPOS_WHATSAPP_001.txt`, `CHATS_INDIVIDUAIS_INSTAGRAM_001.txt`, `PDF_001.txt`, `IMAGENS_OCR_001.txt`, `LOCALIZACOES_001.txt`...) para carregar
@@ -26,7 +26,7 @@ As indexações são processadas **uma após a outra** (um motor do IPED aberto 
 
 Uma indexação com erro não interrompe as demais. Uma indexação sem itens nas origens de lote marcadas aparece no resumo como "sem itens" e não cria pasta. **CANCELAR** interrompe a indexação em andamento (fica retomável: selecione-a na ORIGEM e use Iniciar → Retomar extração interrompida) e as seguintes. Ao final, um resumo mostra a situação de cada uma e a pasta gerada.
 
-Menu **Configurações**: mínimo de caracteres por item e de OCR, deduplicação, memória do Java e
+Menu **Configurações**: palavras por lote (padrão 200.000; de 100.000 a 500.000), mínimo de caracteres por item e de OCR, deduplicação, memória do Java e
 pasta do IPED instalado.
 
 ## Origens dos lotes
@@ -69,8 +69,15 @@ Não são exportados: mensagens instantâneas avulsas (já aparecem dentro do ch
 | `controle_da_extracao\HASHES_SHA256_LOTES.txt` (integridade dos lotes) | Não |
 | `controle_da_extracao\ITENS_DESCARTADOS.csv` (item fora dos lotes e o motivo: duplicado, sem texto, banco de dados, código, telemetria, documentação de software...) | Não |
 
-Cada lote tem no máximo 480.000 palavras e 190 MB, abaixo do limite do Gemini Notebook
-(500.000 palavras ou 200 MB por fonte). O plano Pro aceita até 300 fontes por notebook.
+Cada lote tem no máximo o número de palavras escolhido em **Configurações → Palavras por lote** (padrão
+200.000; de 100.000 a 500.000; o programa lê esse valor antes de montar os lotes) e 2,5 milhões de
+caracteres, abaixo do limite do Gemini Notebook (500.000 palavras ou 200 MB por fonte). O plano Pro aceita
+até 300 fontes por notebook.
+Desde a v1.2 as palavras são contadas separando também na pontuação (`a|b|c`, `pasta/arquivo.jpg` e
+`1.234,56` valem várias) e cada lote tem o teto de caracteres: tabelas densas, sem espaços (listas de
+arquivos, endereços de internet, dados de PDF), deixavam o lote dentro do limite pela contagem antiga e o
+Gemini Notebook recusava a fonte. Item maior que um lote é dividido em partes (`PARTE 1/2`...), sem perder
+texto.
 
 Cada item no lote começa com `##### ITEM nnnnnn | CASO ... | ID IPED ...`, para conferência no caso original.
 
